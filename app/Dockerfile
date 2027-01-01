@@ -7,7 +7,9 @@ RUN npm ci --omit=dev --ignore-scripts
 
 # Stap 2: de runtime. Kale Alpine met enkel het node-programma: geen npm, geen compiler.
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-RUN apk add --no-cache libstdc++
+# busybox en ssl_client: minstens de versie met de fix voor CVE-2026-124747.
+# Mag weg zodra de basisimage zelf een nieuwere versie bevat.
+RUN apk add --no-cache libstdc++ 'busybox>=1.38.0-r12' 'busybox-binsh>=1.38.0-r12' 'ssl_client>=1.38.0-r12'
 COPY --from=dependencies /usr/local/bin/node /usr/local/bin/node
 WORKDIR /app
 COPY --from=dependencies /app/node_modules ./node_modules

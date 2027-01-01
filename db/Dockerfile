@@ -1,5 +1,9 @@
 FROM postgres:17.12-alpine3.25@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
 
+# Minstens de versie met de fix voor CVE-2026-124747.
+# Mag weg zodra de basisimage zelf een nieuwere versie bevat.
+RUN apk add --no-cache 'busybox>=1.38.0-r12' 'busybox-binsh>=1.38.0-r12' 'ssl_client>=1.38.0-r12'
+
 # gosu dient enkel om van root naar postgres te wisselen. Wij starten meteen als
 # postgres, dus het is overbodig (en het geeft vaak meldingen in de kwetsbaarheidsscan).
 RUN rm -f /usr/local/bin/gosu
