@@ -1,0 +1,89 @@
+name: gastenboek
+
+# Alle waarden met ${...} komen uit .env. Dat bestand staat niet in git:
+# de uitrol-workflow maakt het aan op de VPS.
+
+x-standaard: &standaard
+  restart: unless-stopped # start ook opnieuw na een reboot van de VPS
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging: # anders vullen de logs op termijn de schijf
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  caddy:
+    <<: *standaard
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    user: "1000:1000"
+    # De enige container met poorten naar buiten.
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?}
+      ACME_EMAIL: ${ACME_EMAIL:?}
+      CONFIG_HASH: ${CONFIG_HASH:-} # andere config = container wordt vernieuwd
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data # certificaten
+      - caddy_config:/config
+    networks: [voorkant]
+    depends_on:
+      app: { condition: service_healthy }
+
+  app:
+    <<: *standaard
+    image: ${IMAGE_PREFIX:?}/app:${APP_VERSION:?}
+    init: true
+    read_only: true
+    environment:
+      DB_HOST: db
+      DB_NAME: gastenboek
+      DB_USER: gastenboek
+      DB_PASSWORD: ${DB_PASSWORD:?}
+      DEPLOYED_AT: ${DEPLOYED_AT:-}
+    networks: [voorkant, achterkant]
+    depends_on:
+      db: { condition: service_healthy } # healthcheck staat in db/Dockerfile
+
+  db:
+    <<: *standaard
+    image: ${IMAGE_PREFIX:?}/db:${APP_VERSION:?}
+    shm_size: 128mb
+    stop_grace_period: 30s
+    environment:
+      POSTGRES_DB: gastenboek
+      POSTGRES_USER: gastenboek
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    networks: [achterkant]
+
+  telegraf:
+    <<: *standaard
+    image: telegraf:1.41.0-alpine@sha256:f25ea28084d19bf15374caa21efbe165c2a14f0916ccc09a61fc7a1889311c25
+    # Geen root. De groep geeft toegang tot de Docker-socket, voor de containerstatus.
+    user: "telegraf:${DOCKER_GID:?}"
+    environment:
+      GRAFANA_URL: ${GRAFANA_URL:?}
+      GRAFANA_USER: ${GRAFANA_USER:?}
+      GRAFANA_TOKEN: ${GRAFANA_TOKEN:?}
+      HOST_PROC: /hostfs/proc
+      HOST_SYS: /hostfs/sys
+      HOST_MOUNT_PREFIX: /hostfs
+      CONFIG_HASH: ${CONFIG_HASH:-}
+    volumes:
+      - ./monitoring/telegraf.conf:/etc/telegraf/telegraf.conf:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /:/hostfs:ro
+    networks: [monitoring]
+
+networks:
+  voorkant:
+  achterkant:
+    internal: true # de database kan niet naar het internet en omgekeerd
+  monitoring:
+
+volumes:
+  db_data:
+  caddy_data:
+  caddy_config:

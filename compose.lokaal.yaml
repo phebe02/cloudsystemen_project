@@ -1,0 +1,9 @@
+# Enkel voor je eigen computer en de pipeline, nooit op de VPS.
+#   cp .env.example .env
+#   docker compose -f compose.yaml -f compose.lokaal.yaml up --build app db
+services:
+  app:
+    build: ./app
+    ports: ["127.0.0.1:3000:3000"]
+  db:
+    build: ./db
