@@ -1,0 +1,7 @@
+# Stelt elke week updates voor als pull request. Zo blijven vaste versies toch actueel.
+version: 2
+updates:
+  - { package-ecosystem: npm, directory: /app, schedule: { interval: weekly } }
+  - { package-ecosystem: docker, directories: [/app, /db], schedule: { interval: weekly } }
+  - { package-ecosystem: docker-compose, directory: /, schedule: { interval: weekly } }
+  - { package-ecosystem: github-actions, directory: /, schedule: { interval: weekly } }
