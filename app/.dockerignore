@@ -1,0 +1,6 @@
+# Alles uitsluiten en enkel toelaten wat de image nodig heeft.
+*
+!package.json
+!package-lock.json
+!src
+!public
