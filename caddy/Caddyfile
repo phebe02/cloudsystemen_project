@@ -1,0 +1,12 @@
+{
+	email {$ACME_EMAIL}
+	admin off
+}
+
+# Caddy vraagt zelf een Let's Encrypt-certificaat aan, vernieuwt het op tijd
+# en stuurt HTTP door naar HTTPS.
+{$DOMAIN} {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy app:3000
+}
