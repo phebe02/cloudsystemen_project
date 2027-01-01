@@ -1,0 +1,124 @@
+name: Uitrol
+
+# Zet een gepubliceerde versie op de VPS. Met de hand te starten, ook voor een oudere versie.
+on:
+  workflow_dispatch:
+    inputs:
+      versie:
+        description: Welke versie? (zie Packages of een eerdere release), bv. 1.0.12
+        type: string
+        required: true
+  workflow_call:
+    inputs:
+      versie:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: uitrol # nooit twee uitrollen tegelijk
+
+jobs:
+  uitrol:
+    name: Installeren op de VPS
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSIE: ${{ inputs.versie }}
+      DOMAIN: ${{ vars.DOMAIN }}
+      DOEL: ${{ vars.VPS_USER }}@${{ vars.VPS_HOST }}
+      MAP: /opt/gastenboek
+    steps:
+      # Enkel om de configuratie (compose, Caddy, Telegraf) te kopiëren. Er gaat geen broncode naar de VPS.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Controleren of de versie bestaat
+        run: |
+          [[ "$VERSIE" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::Ongeldig versienummer"; exit 1; }
+          for image in app db; do
+            docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY,,}/$image:$VERSIE" >/dev/null \
+              || { echo "::error::Versie $VERSIE van $image niet gevonden"; exit 1; }
+          done
+
+      - name: SSH instellen
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          install -m 600 /dev/null ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: .env maken uit de GitHub-secrets
+        env:
+          ACME_EMAIL: ${{ vars.ACME_EMAIL }}
+          GRAFANA_URL: ${{ vars.GRAFANA_URL }}
+          GRAFANA_USER: ${{ vars.GRAFANA_USER }}
+          GRAFANA_TOKEN: ${{ secrets.GRAFANA_TOKEN }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+        run: |
+          umask 077
+          docker_gid=$(ssh "$DOEL" 'getent group docker | cut -d: -f3')
+          {
+            echo "IMAGE_PREFIX='ghcr.io/${GITHUB_REPOSITORY,,}'"
+            echo "APP_VERSION='$VERSIE'"
+            echo "DEPLOYED_AT='$(date -u +%Y-%m-%dT%H:%M:%SZ)'"
+            echo "CONFIG_HASH='$(cat caddy/Caddyfile monitoring/telegraf.conf | sha256sum | cut -c1-16)'"
+            echo "DOCKER_GID='$docker_gid'"
+            echo "DOMAIN='$DOMAIN'"
+            echo "ACME_EMAIL='$ACME_EMAIL'"
+            echo "DB_PASSWORD='$DB_PASSWORD'"
+            echo "GRAFANA_URL='$GRAFANA_URL'"
+            echo "GRAFANA_USER='$GRAFANA_USER'"
+            echo "GRAFANA_TOKEN='$GRAFANA_TOKEN'"
+          } > .env
+          # Stopt hier met een duidelijke fout als er een waarde ontbreekt.
+          docker compose config --quiet
+
+      - name: Installeren en starten
+        env:
+          GHCR_TOKEN: ${{ github.token }} # tijdelijk, vervalt na deze run
+        run: |
+          tar -cz --owner=0 --group=0 .env compose.yaml caddy/Caddyfile monitoring/telegraf.conf \
+            | ssh "$DOEL" "tar -xz --no-same-owner -C $MAP"
+          printf '%s' "$GHCR_TOKEN" | ssh "$DOEL" "docker login ghcr.io -u $GITHUB_ACTOR --password-stdin"
+          ssh "$DOEL" bash -s -- "$MAP" <<'VPS'
+            set -euo pipefail
+            trap 'docker logout ghcr.io >/dev/null' EXIT
+            cd "$1"
+            docker compose pull --quiet </dev/null
+            docker compose up -d --wait --wait-timeout 180 --remove-orphans </dev/null
+            docker image prune -af --filter 'until=168h' >/dev/null
+            docker compose ps
+          VPS
+
+      - name: Van buitenaf controleren
+        run: |
+          # Ruim de tijd: bij de eerste uitrol moet Caddy nog een certificaat aanvragen.
+          for _ in $(seq 30); do
+            antwoord=$(curl -fsS --max-time 10 "https://$DOMAIN/health" || true)
+            if [ "$(jq -r .versie <<<"$antwoord" 2>/dev/null)" = "$VERSIE" ]; then
+              echo "$antwoord"
+              echo "Versie **$VERSIE** draait op https://$DOMAIN" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::https://$DOMAIN/health geeft versie $VERSIE niet terug"
+          exit 1
+
+      - name: Sleutel en .env opruimen
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519 .env
